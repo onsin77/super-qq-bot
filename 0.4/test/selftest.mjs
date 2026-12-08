@@ -1136,9 +1136,9 @@ refs:
     const base = getConfig();
     const expect = [
       [0, '表情包是备选项'],
-      [1, '每 3~5 轮来一张'],
-      [2, '回应、吐槽、接梗时优先考虑'],
-      [3, '表情包爱好者']
+      [1, '每 2~3 轮配一张'],
+      [2, '回应、卖萌、接梗、安慰时积极配'],
+      [3, '超爱用表情包的小可爱']
     ];
     for (const [lvl, kw] of expect) {
       setRuntimeConfig({ ...base, sticker: { ...base.sticker, enabled: true, encourage: lvl } });
