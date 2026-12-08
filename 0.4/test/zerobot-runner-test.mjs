@@ -199,8 +199,8 @@ console.log('\n=== 五、热重载接管（"莫名掉线"的修复） ===');
     : spawn('sleep', ['60'], { stdio: 'ignore' });
   const fakeEntry = { child: { pid: sacrificial.pid }, exe: fakeExe, dir: fakeDir, startedAt: Date.now() };
   S.zbp = fakeEntry;
-  // 签名镜像 signatureOf 的内部格式（autoStart|zbp|meme 三元组），让 activate 判定"配置没变"
-  S.lastSig = JSON.stringify({ a: true, z: fakeDir + '|' + fakeExe, m: '' });
+  // 签名镜像 signatureOf 的内部格式（autoStart|zbp|meme|bridge 四元组），让 activate 判定"配置没变"
+  S.lastSig = JSON.stringify({ a: true, z: fakeDir + '|' + fakeExe, m: '', b: 'dual-ws-v1' });
 
   // ① 热重载 deactivate：子进程必须活下来
   mod.deactivate({ reason: 'reload' });

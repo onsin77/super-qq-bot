@@ -27,6 +27,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { logger } from '../../src/logger.js';
 import { skillManager } from '../../src/skills/manager.js';
+import { getConfig } from '../../src/config.js';
+
+if (process.env.TZ !== 'Asia/Shanghai') process.env.TZ = 'Asia/Shanghai';
+
+const { createZbpBridge, BRIDGE_VERSION } = await import(`./lib/bridge.js?t=${Date.now()}`);
 
 const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(PLUGIN_DIR, '..', '..');
@@ -58,7 +63,9 @@ if (!G.__zerobotRunner) {
     lastSig: '',
     restarts: [],     // 崩溃重启时间戳（预算窗口）
     gaveUp: false,
-    lastExitZbp: null // { code, signal, at } 最近一次 zbp 退出记录（排查用）
+    lastExitZbp: null, // { code, signal, at } 最近一次 zbp 退出记录（排查用）
+    bridge: null,      // 双通道本地 OneBot WS 桥接实例（跨热重载存活）
+    bridgeNeedRestartZbp: false
   };
 }
 const S = G.__zerobotRunner;
@@ -69,6 +76,7 @@ const S = G.__zerobotRunner;
 if (!G.__zerobotRunnerExitHook) {
   G.__zerobotRunnerExitHook = true;
   process.on('exit', () => {
+    try { G.__zerobotRunner?.bridge?.close?.(); } catch { /* ignore */ }
     for (const key of ['zbp', 'meme']) {
       const entry = G.__zerobotRunner?.[key];
       if (entry?.child?.pid) killTree(entry.child.pid);
@@ -178,7 +186,7 @@ function spawnLogged(exe, args, cwd, logFile, extraEnv = {}) {
       windowsHide: true,
       // stdin 不是控制台时，zbp 的 abineundo 控制台插件会在 init 里 panic；
       // DEBUG_MODE=1 是它自带的逃生阀（仅跳过控制台模式设置，无其他副作用）。
-      env: { ...process.env, DEBUG_MODE: '1', ...extraEnv },
+      env: { ...process.env, TZ: 'Asia/Shanghai', DEBUG_MODE: '1', ...extraEnv },
       stdio: ['ignore', 'ignore', 'ignore'],
       windowsVerbatimArguments: true
     });
@@ -187,7 +195,7 @@ function spawnLogged(exe, args, cwd, logFile, extraEnv = {}) {
   const line = [sq(exe), ...args.map(sq)].join(' ') + ` >> ${sq(logFile)} 2>&1`;
   return spawn('/bin/sh', ['-c', line], {
     cwd,
-    env: { ...process.env, ...extraEnv },
+    env: { ...process.env, TZ: 'Asia/Shanghai', ...extraEnv },
     stdio: ['ignore', 'ignore', 'ignore'],
     detached: true
   });
@@ -258,12 +266,35 @@ function aiEnvOf(c) {
   return env;
 }
 
+async function ensureBridge() {
+  if (S.bridge && S.bridge.version !== BRIDGE_VERSION) {
+    try { S.bridge.close?.(); } catch { /* ignore */ }
+    S.bridge = null;
+    S.bridgeNeedRestartZbp = true;
+  }
+  if (!S.bridge) {
+    S.bridge = createZbpBridge({
+      dataDir: DATA_DIR,
+      appRoot: APP_ROOT,
+      getConfig,
+      log,
+      warn
+    });
+  } else {
+    S.bridge.updateDeps?.({ dataDir: DATA_DIR, appRoot: APP_ROOT, getConfig, log, warn });
+  }
+  await S.bridge.ensureStarted();
+  return S.bridge;
+}
+
 async function spawnZbp(target) {
+  const bridge = await ensureBridge();
+  const runtimeCfgPath = bridge.writeRuntimeConfig(target.dir);
   const proxyEnv = await resolveProxyEnv();
   const aiEnv = aiEnvOf(cfg());
   const child = spawnLogged(
     target.exe,
-    ['-c', path.join(target.dir, 'config.json')],
+    ['-c', runtimeCfgPath],
     target.dir,
     path.join(DATA_DIR, 'zerobot-runner-zbp.log'),
     { ...proxyEnv, ...aiEnv }
@@ -279,7 +310,7 @@ async function spawnZbp(target) {
   });
   S.zbp = entry;
   S.gaveUp = false;
-  log(`ZeroBot-Plugin 已拉起：${target.exe}（pid=${child.pid}），输出记录到 data/zerobot-runner-zbp.log`
+  log(`ZeroBot-Plugin 已拉起：${target.exe}（pid=${child.pid}，桥接 ws://127.0.0.1:${bridge.getStatus().port}），输出记录到 data/zerobot-runner-zbp.log`
     + `${proxyEnv ? `，代理 ${cfg().proxyUrl}` : '，直连'}`
     + `${aiEnv ? '，AI 解析已配置' : ''}`);
   return entry;
@@ -354,7 +385,8 @@ function signatureOf(c, zbp, meme) {
   return JSON.stringify({
     a: asBool(c.autoStart, true),
     z: zbp && !zbp.error ? `${zbp.dir}|${zbp.exe}` : '',
-    m: asBool(c.memeEnabled, true) && meme && !meme.error ? meme.dir : ''
+    m: asBool(c.memeEnabled, true) && meme && !meme.error ? meme.dir : '',
+    b: `dual-ws-v${BRIDGE_VERSION}`
   });
 }
 
@@ -381,12 +413,19 @@ async function reconcile(reason) {
 
   if (!zbpWanted) {
     if (S.zbp) stopZbp(reason);
-  } else if (sigChanged && zbpRunning) {
-    stopZbp('config-change');
-    await spawnZbp(zbpTarget);
-  } else if (!zbpRunning) {
-    if (sigChanged || reason === 'activate' || budgetAllows()) {
+  } else {
+    await ensureBridge();
+    if (gen !== S.gen) return;
+    if ((sigChanged || S.bridgeNeedRestartZbp) && zbpRunning) {
+      const why = S.bridgeNeedRestartZbp ? 'bridge-upgrade' : 'config-change';
+      S.bridgeNeedRestartZbp = false;
+      stopZbp(why);
       await spawnZbp(zbpTarget);
+    } else if (!zbpRunning) {
+      if (sigChanged || reason === 'activate' || budgetAllows()) {
+        S.bridgeNeedRestartZbp = false;
+        await spawnZbp(zbpTarget);
+      }
     }
   }
 
@@ -510,11 +549,17 @@ export function setup(api) {
       if (st.lastExit) lines.push(`上次退出：code=${st.lastExit.code}（${st.lastExit.ago}前）`);
       if (st.recentRestarts > 0) lines.push(`近10分钟自动重启：${st.recentRestarts} 次`);
       lines.push(`meme 表情服务（端口 ${MEME_PORT}）：${memeUp === true ? '正常' : memeUp === false ? '未监听（表情合成不可用）' : '未知'}`);
+      const br = S.bridge?.getStatus?.();
+      if (br) {
+        lines.push(`双通道本地桥接（127.0.0.1:${br.port}）：/ai=${br.aiConnected ? '已连接' : '未连接'}，/live=${br.liveConnected ? '已连接' : '未连接'}，OneBot上游=${(br.upstreamOnebotConnected ?? br.upstreamSnowlumaConnected) ? '已连接' : '未连接'}`);
+      } else {
+        lines.push('双通道本地桥接：未初始化');
+      }
       lines.push('详细日志：data/zerobot-runner-zbp.log');
       return { content: lines.join('\n') };
     }
   });
-  log('ZeroBot 脚本机器人挂载插件已加载 v1.2（进程看护 + 状态查询 + 代理/AI 注入）');
+  log('ZeroBot 脚本机器人挂载插件已加载 v1.3（双通道桥接 + 进程看护 + 状态查询 + 代理/AI 注入）');
 }
 
 /**
@@ -573,14 +618,16 @@ export function activate() {
 export function deactivate({ reason } = {}) {
   S.gen += 1;
   stopWatch();
-  // 热重载（含 fs.watch 误报触发的全量重扫）：子进程保持运行，新实例 activate
+  // 热重载（含 fs.watch 误报触发的全量重扫）：子进程与双通道桥接保持运行，新实例 activate
   // 会直接接管。真正要停的是用户开关、卸载、退出这几类。
   if (reason === 'reload') {
-    log(`热重载：子进程保持运行（zbp pid=${S.zbp?.child?.pid ?? '-'}），由新实例接管`);
+    log(`热重载：子进程与桥接保持运行（zbp pid=${S.zbp?.child?.pid ?? '-'}），由新实例接管`);
     return;
   }
   stopZbp(`deactivate${reason ? `:${reason}` : ''}`);
   stopMeme(`deactivate${reason ? `:${reason}` : ''}`);
+  try { S.bridge?.close?.(); } catch { /* ignore */ }
+  S.bridge = null;
 }
 
 export function dispose() {
@@ -588,11 +635,38 @@ export function dispose() {
   stopWatch();
   stopZbp('dispose');
   stopMeme('dispose');
+  try { S.bridge?.close?.(); } catch { /* ignore */ }
+  S.bridge = null;
 }
 
-// ── 确定性守卫：模型不得替脚本机器人执行指令 ────────────────────────────
-// 同一账号上有两个"脑"：模型若把「/塔罗」当自己的话发出去，脚本机器人也会
-// 收到并执行，用户就会看到重复回复。这里在工具执行前直接否决。
+export const providers = {
+  'zerobot.bridge': async (req = {}) => {
+    const br = await ensureBridge();
+    const act = String(req?.action || 'invoke');
+    if (act === 'status') {
+      return { ok: true, ...br.getStatus(), zbpRunning: childAlive(S.zbp) };
+    }
+    if (act === 'recent-live') {
+      return { ok: true, recent: br.recentLiveFor(req?.chatKey, req?.withinMs) };
+    }
+    if (act === 'invoke') {
+      return await br.invoke({
+        kind: req.kind,
+        chatId: req.chatId,
+        command: req.command,
+        actorUserId: req.actorUserId,
+        actorName: req.actorName,
+        extraSegments: req.extraSegments,
+        timeoutMs: req.timeoutMs
+      });
+    }
+    return { ok: false, error: `未知桥接动作：${act}` };
+  }
+};
+
+// ── 确定性守卫：模型不得在 QQ 里直接发斜杠脚本指令 ──────────────────────────
+// 同一账号上有两个"脑"：模型若把「/塔罗」当自己的话发到 QQ，脚本机器人也会
+// 收到并重复响应。遇到带斜杠指令时在发送前拦下，引导模型改用 zbp-toolkit__run_script。
 export const hooks = {
   'before-tool': ({ toolName, argsRaw } = {}) => {
     try {
@@ -615,7 +689,7 @@ export const hooks = {
       if (!hit) return;
       return {
         block: true,
-        reason: `「${hit.slice(0, 40)}」以 ${prefixes.join('/')} 开头，是脚本机器人（ZeroBot）的指令，由另一个进程直接处理，你不要替它发送或扮演执行结果。请用你自己的口吻回复用户。`
+        reason: `「${hit.slice(0, 40)}」以 ${prefixes.join('/')} 开头，是 ZeroBot 脚本的内部指令格式。不要把带斜杠的指令发到 QQ 群聊里，请改用 zbp-toolkit__run_script（command 参数不带斜杠，例如 "抽塔罗牌"）后台执行后再自然回复用户。`
       };
     } catch {
       return; // 守卫自身出错时放行，不能拖垮正常发送

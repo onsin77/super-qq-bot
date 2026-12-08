@@ -1,12 +1,15 @@
 {
   "id": "zerobot-runner",
   "name": "ZeroBot 脚本机器人挂载",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "apiVersion": 1,
   "category": "utility",
   "author": "QQ-agent merge",
-  "description": "把 ZeroBot-Plugin 脚本机器人（塔罗/运势/签到/表情包等 / 指令）挂到本账号：随 QQ Agent 拉起并看护它的进程与 meme-generator 表情服务，共用同一个 OneBot 协议端；可为它注入本地代理（修图片资源被墙）与 OpenAI 兼容 AI 接口（塔罗解析）；插件页实时显示进程状态，掉线给出原因，并注册状态查询工具。",
+  "description": "把 ZeroBot-Plugin 脚本机器人（塔罗/运势/签到/娶群友/点歌/早报/表情包等）挂到本账号：随 QQ Agent 拉起并看护它的进程与 meme-generator 表情服务，通过双通道本地 OneBot 桥接同时支持群友原生指令与 AI 自然语言（zbp-toolkit）调用脚本；可为它注入本地代理与 OpenAI 兼容 AI 接口；插件页实时显示进程状态，掉线给出原因，并注册状态查询工具。",
   "enabledByDefault": true,
+  "capabilities": [
+    "zerobot.bridge"
+  ],
   "settings": {
     "autoStart": true,
     "zbpDir": "",
@@ -100,9 +103,9 @@
     "sections": [
       {
         "id": "zerobot-coworker",
-        "title": "同账号的脚本机器人",
+        "title": "同账号挂载的 ZeroBot 趣味脚本引擎",
         "priority": 60,
-        "content": "## 同账号还挂着一个脚本机器人\n\n这个 QQ 账号上，除了你，还有一个 ZeroBot 脚本机器人在同时工作（同一协议端、同一账号，同时在线是正常状态）：\n- 群里以 / 开头的指令（如 /塔罗、/运势、/签到、/服务列表，以及「表情 petpet」等）由它按固定脚本执行，通常立刻回复。这些不归你管，也不要复述或扮演它的执行结果。\n- 用户想要这些功能时，让他直接发对应指令即可（/服务列表 可查全部）。\n- 自然对话、查资料、看图、玩梗、记忆，都归你。\n- 用户问\"脚本机器人/zbp 在不在、掉线了没、表情包还能用吗\"时，先用 zerobot-runner__status 工具查实际状态再回答，不要凭感觉猜。"
+        "content": "## 你自带 ZeroBot 趣味脚本与表情合成引擎\n\n这个 QQ 账号同时挂载了 ZeroBot-Plugin 脚本引擎（运势、抽签、塔罗牌、签到、娶群友、今日早报、摸鱼日历、点歌、疯狂星期四、随机猪猪、抽象翻译、meme 表情包合成等百余项功能）：\n- 当群友用自然语言向你求助或点播这些功能（例如“帮我抽张塔罗牌看看结果”、“看看今天运势”、“给我签个到”、“今天娶个群友”、“发个摸头表情”、“点首歌”、“看看今日早报”）时，请主动调用 `zbp-toolkit__run_script` 或 `zbp-toolkit__make_meme` 在后台替他执行，拿到结果后用小鲸鱼自己的软萌口吻自然回复，**绝对不要推脱“我不归管/你去发指令”**。\n- 不要在 QQ 聊天框里发送 `/塔罗`、`/签到` 这类原始命令文本去触发脚本（系统也会拦截），一律走 `zbp-toolkit` 工具。\n- 如果群友自己在 QQ 群里按原语法直接触发了脚本并已经出图/回复，就不必重复执行。\n- 用户问“脚本机器人/zbp 在不在、掉线了没、表情包还能用吗”时，先用 `zerobot-runner__status` 工具查实际状态再回答。"
       }
     ]
   }
