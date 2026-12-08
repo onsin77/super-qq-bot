@@ -382,10 +382,11 @@ const PEAK_TZ_OFFSET_HOURS = 8;
  * @returns {boolean}
  */
 export function isPeakHour(at = Date.now()) {
-  const d = at instanceof Date ? at : new Date(Number(at) || Date.now());
-  // 换算到目标时区的"本地小时"
-  const localHour = (d.getUTCHours() + PEAK_TZ_OFFSET_HOURS) % 24;
-  const wd = d.getUTCDay();
+  const ms = at instanceof Date ? at.getTime() : (Number(at) || Date.now());
+  // 换算到目标时区（UTC+8）的本地小时与星期几，避免跨日时误用 UTC 星期几
+  const bj = new Date((Number.isFinite(ms) ? ms : Date.now()) + PEAK_TZ_OFFSET_HOURS * 3600_000);
+  const localHour = bj.getUTCHours();
+  const wd = bj.getUTCDay();
   // 周六(6)、周日(0) 全天闲时
   if (wd === 0 || wd === 6) return false;
   return PEAK_WINDOWS.some((w) => localHour >= w.from && localHour < w.to);

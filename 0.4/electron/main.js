@@ -1,5 +1,6 @@
 // Electron 桌面壳：启动核心服务器（同一进程），打开会话式控制台窗口。
 // 傻瓜式：托盘常驻、关窗不退出、可选开机自启。
+import '../src/tz-beijing.js';
 import { app, BrowserWindow, Tray, Menu, nativeImage, session, shell, dialog, ipcMain } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';

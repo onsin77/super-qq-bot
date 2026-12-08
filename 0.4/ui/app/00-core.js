@@ -614,17 +614,19 @@ async function api(path, options = {}) {
   return data;
 }
 
+const BEIJING_OFFSET_MS = 8 * 3600_000;
+
 function fmtTime(ts) {
   if (!ts) return '-';
-  const d = new Date(ts);
+  const d = new Date((Number(ts) || 0) + BEIJING_OFFSET_MS);
   const p = (n) => String(n).padStart(2, '0');
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
 }
 
 function fmtClock(ts) {
-  const d = new Date(ts);
+  const d = new Date((Number(ts) || 0) + BEIJING_OFFSET_MS);
   const p = (n) => String(n).padStart(2, '0');
-  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  return `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`;
 }
 
 function esc(s) {
@@ -641,7 +643,7 @@ let appReady = false;
 let bootLogs = [];
 
 function setLoadingStatus(text) {
-  bootLogs.push(`[${new Date().toLocaleTimeString('zh-CN', { hour12: false })}] ${text}`);
+  bootLogs.push(`[${new Date().toLocaleTimeString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' })}] ${text}`);
   if (loadingStatus) loadingStatus.textContent = text;
   if (loadingLogs) loadingLogs.textContent = bootLogs.slice(-12).join('\n');
 }
@@ -688,7 +690,7 @@ async function bootLoop() {
 // ── 就绪度体检（傻瓜式引导的核心） ──
 function assessReadiness(cfg, status) {
   const checks = [];
-  if (!cfg) return { ready: false, checks: [{ ok: false, label: '配置加载失败' }] };
+  if (!cfg || !cfg.api) return { ready: false, checks: [{ ok: false, label: '配置加载失败' }] };
   // 拆成"接口地址"与"模型"两步：合并判断时新手分不清到底缺哪个。
   // 出厂 baseUrl 为空，第一条会直接指出该填什么。
   const urlOk = !!String(cfg.api.baseUrl || '').trim();

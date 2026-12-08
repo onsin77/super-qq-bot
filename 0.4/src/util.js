@@ -1,4 +1,8 @@
 // 通用小工具：无业务逻辑。
+import './tz-beijing.js';
+
+export const BEIJING_TZ = 'Asia/Shanghai';
+export const BEIJING_OFFSET_MS = 8 * 3600_000;
 
 export function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
@@ -20,34 +24,49 @@ export function nowMs() {
   return Date.now();
 }
 
-// ── 时间格式化（全部走本地时区，给模型/界面看） ─────────────────────────
+// ── 时间格式化（统一按北京时间 UTC+8，给模型/界面/日志用） ─────────────────
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
 function pad2(n) {
   return String(n).padStart(2, '0');
 }
 
+/** 把毫秒时间戳换算为北京时间的年月日时分秒与星期几。 */
+export function toBeijingParts(ts = Date.now()) {
+  const ms = ts instanceof Date ? ts.getTime() : Number(ts);
+  const d = new Date((Number.isFinite(ms) ? ms : Date.now()) + BEIJING_OFFSET_MS);
+  return {
+    year: d.getUTCFullYear(),
+    month: d.getUTCMonth() + 1,
+    day: d.getUTCDate(),
+    hour: d.getUTCHours(),
+    minute: d.getUTCMinutes(),
+    second: d.getUTCSeconds(),
+    weekday: d.getUTCDay()
+  };
+}
+
 /** 2026-08-30 21:33:05（周六） */
 export function formatFullTime(ts = Date.now()) {
-  const d = new Date(ts);
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}（${WEEKDAYS[d.getDay()]}）`;
+  const p = toBeijingParts(ts);
+  return `${p.year}-${pad2(p.month)}-${pad2(p.day)} ${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)}（${WEEKDAYS[p.weekday]}）`;
 }
 
 /** 08-30 21:33 */
 export function formatShortTime(ts = Date.now()) {
-  const d = new Date(ts);
-  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const p = toBeijingParts(ts);
+  return `${pad2(p.month)}-${pad2(p.day)} ${pad2(p.hour)}:${pad2(p.minute)}`;
 }
 
 /** 21:33:05 */
 export function formatClockTime(ts = Date.now()) {
-  const d = new Date(ts);
-  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  const p = toBeijingParts(ts);
+  return `${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)}`;
 }
 
 export function todayKey(ts = Date.now()) {
-  const d = new Date(ts);
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  const p = toBeijingParts(ts);
+  return `${p.year}-${pad2(p.month)}-${pad2(p.day)}`;
 }
 
 // ── 文本处理 ─────────────────────────────────────────────────────────────

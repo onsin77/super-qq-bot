@@ -96,12 +96,24 @@ const LUNAR_HOLIDAYS = {
 
 function pad(n) { return String(n).padStart(2, '0'); }
 
-function keyOf(d) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
-function solarKeyOf(d) { return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+const BEIJING_OFFSET_MS = 8 * 3600_000;
+function bjDate(d) {
+  const ms = d instanceof Date ? d.getTime() : (Number(d) || Date.now());
+  return new Date((Number.isFinite(ms) ? ms : Date.now()) + BEIJING_OFFSET_MS);
+}
+
+function keyOf(d) {
+  const bj = bjDate(d);
+  return `${bj.getUTCFullYear()}-${pad(bj.getUTCMonth() + 1)}-${pad(bj.getUTCDate())}`;
+}
+function solarKeyOf(d) {
+  const bj = bjDate(d);
+  return `${pad(bj.getUTCMonth() + 1)}-${pad(bj.getUTCDate())}`;
+}
 
 /**
- * 查询某天是什么节日。
- * @param {Date} [date=new Date()] 默认今天
+ * 查询某天是什么节日（按北京时间日期）。
+ * @param {Date|number} [date=new Date()] 默认今天
  * @returns {{ name, greeting, type: 'solar'|'lunar' } | null}
  */
 export function holidayOn(date = new Date()) {
@@ -113,14 +125,14 @@ export function holidayOn(date = new Date()) {
 }
 
 /**
- * 查询未来 N 天内最近的节日（含今天）。
+ * 查询未来 N 天内最近的节日（含今天，按北京时间）。
  * @param {number} [days=7] 往后查几天
  * @returns {{ name, greeting, type, date, daysAway } | null}
  */
 export function upcomingHoliday(days = 7) {
-  const now = new Date();
+  const baseMs = Date.now();
   for (let i = 0; i <= Math.max(0, Number(days) || 7); i++) {
-    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i);
+    const d = new Date(baseMs + i * 86_400_000);
     const h = holidayOn(d);
     if (h) return { ...h, date: keyOf(d), daysAway: i };
   }

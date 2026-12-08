@@ -1,4 +1,5 @@
 // 配置管理：data/config.json，UI 可写。所有字段都有默认值。
+import './tz-beijing.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
