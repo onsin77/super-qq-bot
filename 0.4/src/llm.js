@@ -3,6 +3,7 @@
 import { getConfig } from './config.js';
 import { resolveModelPrice, priceAt } from './model-prices.js';
 import { skillManager } from './skills/manager.js';
+import { degradeVideoUrlParts } from './ffmpeg-locator.js';
 import {
   resolveThinkingRequest, buildThinkingParams, stripThinkingParams,
   looksLikeThinkingRejection, extractReasoning, extractReasoningTokens, THINKING_BODY_KEYS
@@ -409,7 +410,7 @@ export async function chatCompletion({ messages, tools = null, toolChoice = 'aut
   // 谁来决定"去掉哪些参数"？由 Skill 通过 llm.retry-advisor 给建议；
   // **重试动作仍然在这里执行**，所以超时预算、abort、日志、计费口径都不变。
   let degradeNote = null;
-  if (!res.ok && (res.status === 400 || res.status === 422)) {
+  if (!res.ok && (res.status === 400 || res.status === 415 || res.status === 422)) {
     const retry = await withoutRejectedParams(body, res.text, ctx, res.status);
     if (retry) {
       degradeNote = retry.reason || '网关拒绝扩展参数，已去掉后重试';
@@ -578,6 +579,10 @@ async function withoutRejectedParams(body, errorText, ctx, status = 400) {
     } catch (error) {
       skillManager.recordError(skillId, error);
     }
+  }
+  if ((status === 400 || status === 415 || status === 422) && /video_url|unknown variant.*video/i.test(String(errorText || ''))) {
+    const converted = await degradeVideoUrlParts(body).catch(() => null);
+    if (converted) return converted;
   }
   return null;
 }

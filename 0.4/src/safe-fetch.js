@@ -63,6 +63,20 @@ function parseEmbeddedIpv4(h) {
   return null;
 }
 
+/**
+ * Clash/Mihomo TUN Fake-IP 段（RFC 2544，198.18.0.0/15）。
+ * 本机开启透明代理 Fake-IP 模式时，公网域名 DNS 解析会返回该网段内的虚拟 IP，
+ * 再由内核 TUN 路由映射到远端真实出口；对域名解析结果放行，但字面量 IP 仍禁止直连。
+ */
+export function isTunFakeIp(ip) {
+  const raw = String(ip || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!raw) return false;
+  const h = raw.includes(':') ? parseEmbeddedIpv4(raw) : raw;
+  if (!h || net.isIP(h) !== 4) return false;
+  const parts = h.split('.').map(Number);
+  return parts[0] === 198 && (parts[1] === 18 || parts[1] === 19);
+}
+
 export function isPrivateIp(ip) {
   const h = String(ip || '').toLowerCase().replace(/^\[|\]$/g, '');
   if (!h) return true;
@@ -130,7 +144,7 @@ async function resolveSafeHost(hostname, { allowPrivate = false } = {}) {
   if (!addresses.length) throw new Error('域名没有解析结果');
   if (!allowPrivate) {
     for (const { address } of addresses) {
-      if (isPrivateIp(address)) throw new Error('域名解析到内网/本机地址，已阻止');
+      if (isPrivateIp(address) && !isTunFakeIp(address)) throw new Error('域名解析到内网/本机地址，已阻止');
     }
   }
   return addresses[0].address;

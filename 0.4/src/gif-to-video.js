@@ -27,6 +27,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { detectImageType } from './image-type.js';
+import { locateFfmpeg, locateFfprobe, probeMediaInfo, __resetFfmpegLocatorCache } from './ffmpeg-locator.js';
 
 /** 转换后最大边（像素）。 */
 export const GIF_VIDEO_MAX_DIM = 480;
@@ -64,6 +65,7 @@ async function findFfmpeg() {
   for (const name of ['ffmpeg', 'ffmpeg.exe']) {
     if (await runOk(name, ['-version'], 5000)) { _ffmpeg = name; break; }
   }
+  if (!_ffmpeg) _ffmpeg = locateFfmpeg();
   return _ffmpeg;
 }
 
@@ -72,6 +74,7 @@ export function __resetFfmpegCache() {
   _ffmpeg = null;
   _checked = false;
   _checkedAt = 0;
+  __resetFfmpegLocatorCache();
 }
 
 /** 这段字节是 GIF 吗（魔数 GIF87a / GIF89a）。 */
@@ -151,31 +154,40 @@ export async function gifToVideoDataUrl(buffer) {
   }
 }
 
-/** ffprobe 读时长（秒）；没有 ffprobe / 读不出返回 0。 */
+/** ffprobe / ffmpeg 读时长（秒）；读不出返回 0。 */
 async function probeDuration(file) {
-  const txt = await runStdout('ffprobe', [
-    '-v', 'quiet', '-print_format', 'json', '-show_format', file
-  ], 10000);
-  if (!txt) return 0;
-  try {
-    return Number(JSON.parse(txt)?.format?.duration) || 0;
-  } catch {
-    return 0;
+  const ffprobe = locateFfprobe();
+  if (ffprobe) {
+    const txt = await runStdout(ffprobe, [
+      '-v', 'quiet', '-print_format', 'json', '-show_format', file
+    ], 10000);
+    if (txt) {
+      try {
+        const d = Number(JSON.parse(txt)?.format?.duration) || 0;
+        if (d > 0) return d;
+      } catch { /* fallback */ }
+    }
   }
+  const info = await probeMediaInfo(file);
+  return Number(info?.durationSec) || 0;
 }
 
-/** ffprobe 读输出视频的宽高；读不出返回 null。 */
+/** ffprobe / ffmpeg 读输出视频的宽高；读不出返回 null。 */
 async function probeVideoSize(file) {
-  const txt = await runStdout('ffprobe', [
-    '-v', 'quiet', '-print_format', 'json', '-show_streams', file
-  ], 10000);
-  if (!txt) return null;
-  try {
-    const s = (JSON.parse(txt).streams || []).find((x) => x.codec_type === 'video');
-    return s?.width ? { width: Number(s.width), height: Number(s.height) } : null;
-  } catch {
-    return null;
+  const ffprobe = locateFfprobe();
+  if (ffprobe) {
+    const txt = await runStdout(ffprobe, [
+      '-v', 'quiet', '-print_format', 'json', '-show_streams', file
+    ], 10000);
+    if (txt) {
+      try {
+        const s = (JSON.parse(txt).streams || []).find((x) => x.codec_type === 'video');
+        if (s?.width) return { width: Number(s.width), height: Number(s.height) };
+      } catch { /* fallback */ }
+    }
   }
+  const info = await probeMediaInfo(file);
+  return info?.width ? { width: Number(info.width), height: Number(info.height) } : null;
 }
 
 /** 调外部命令并收集 stdout；失败/超时返回 null。 */

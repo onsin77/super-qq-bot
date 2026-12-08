@@ -1,0 +1,50 @@
+{
+  "id": "video-frames",
+  "name": "视频抽帧与媒体增强",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "category": "media",
+  "description": "使用本机 ffmpeg 对 QQ 消息视频均匀抽帧（免安装 ffprobe），并提供图片/视频链接 Fake-IP 放行、QQNT rkey 过期自动续期及 video_url 不兼容时的抽帧降级重试。",
+  "author": "QQ Agent",
+  "entry": "index.js",
+  "enabledByDefault": true,
+  "capabilities": [
+    "video.frames",
+    "video.frames.available",
+    "llm.retry-advisor"
+  ],
+  "settings": {
+    "defaultFrames": 6,
+    "maxDim": 960,
+    "jpegQuality": 4,
+    "ffmpegPath": ""
+  },
+  "configSchema": {
+    "defaultFrames": {
+      "type": "number",
+      "label": "默认抽取帧数",
+      "description": "read_video 未指定 frames 时默认抽取的画面截图数量（1~12），默认 6。",
+      "min": 1,
+      "max": 12
+    },
+    "maxDim": {
+      "type": "number",
+      "label": "抽帧最长边（像素）",
+      "description": "单张视频截图的缩放最长边上限（像素），默认 960。",
+      "min": 240,
+      "max": 2048
+    },
+    "jpegQuality": {
+      "type": "number",
+      "label": "JPEG 质量（q:v）",
+      "description": "FFmpeg JPEG 编码参数（2 画质最高，31 最低），默认 4。",
+      "min": 2,
+      "max": 31
+    },
+    "ffmpegPath": {
+      "type": "string",
+      "label": "ffmpeg 可执行文件路径（可选）",
+      "description": "留空时自动从系统 PATH 及常见安装位置（FormatFactory、oopz 等）查找。"
+    }
+  }
+}

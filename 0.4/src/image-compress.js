@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { detectImageType, mimeToExt } from './image-type.js';
+import { locateFfmpeg, locateFfprobe, probeMediaInfo } from './ffmpeg-locator.js';
 import { spawn } from 'node:child_process';
 
 function run(cmd, args, timeoutMs = 20000) {
@@ -33,19 +34,25 @@ let _ffmpeg = null;
 let _ffprobe = null;
 let _checked = false;
 async function ensureFf() {
-  if (_checked) return { ffmpeg: _ffmpeg, ffprobe: _ffprobe };
+  if (_checked && _ffmpeg) return { ffmpeg: _ffmpeg, ffprobe: _ffprobe };
   _checked = true;
   for (const name of ['ffmpeg', 'ffmpeg.exe']) {
     if (await run(name, ['-version'], 5000)) { _ffmpeg = name; break; }
   }
+  if (!_ffmpeg) _ffmpeg = locateFfmpeg();
   for (const name of ['ffprobe', 'ffprobe.exe']) {
     if (await run(name, ['-version'], 5000)) { _ffprobe = name; break; }
   }
+  if (!_ffprobe) _ffprobe = locateFfprobe();
   return { ffmpeg: _ffmpeg, ffprobe: _ffprobe };
 }
 
-/** 用 ffprobe 读图片尺寸。 */
+/** 用 ffprobe / ffmpeg 读图片尺寸。 */
 async function imageSize(ffprobe, filePath) {
+  if (!ffprobe) {
+    const info = await probeMediaInfo(filePath);
+    return info?.width && info?.height ? { width: info.width, height: info.height } : null;
+  }
   const out = await new Promise((resolve) => {
     let txt = '';
     let child;
@@ -68,7 +75,9 @@ async function imageSize(ffprobe, filePath) {
       }
     });
   });
-  return out;
+  if (out) return out;
+  const info = await probeMediaInfo(filePath);
+  return info?.width && info?.height ? { width: info.width, height: info.height } : null;
 }
 
 /**
@@ -96,12 +105,10 @@ export async function compressImage(buffer, { maxDim = 1568, maxBytes = 4 * 1024
   const tmpOut = path.join(os.tmpdir(), `qqa_img_out_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}.jpg`);
   try {
     fs.writeFileSync(tmpIn, buffer);
-    // 判断是否超过最长边（有 ffprobe 才读得到；读不到就按字节数决定压不压）
+    // 判断是否超过最长边（ffprobe 缺失时 probeMediaInfo 会用 ffmpeg 读尺寸）
     let needResize = buffer.length > maxBytes;
-    if (ffprobe) {
-      const size = await imageSize(ffprobe, tmpIn);
-      if (size && (size.width > maxDim || size.height > maxDim)) needResize = true;
-    }
+    const size = await imageSize(ffprobe, tmpIn);
+    if (size && (size.width > maxDim || size.height > maxDim)) needResize = true;
     if (!needResize) return { buffer, mime, compressed: false };
     // ffmpeg：等比缩放到最长边 maxDim，重编码 JPEG
     const okRun = await run(ffmpeg, [

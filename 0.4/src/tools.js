@@ -7,91 +7,21 @@
 // 重构说明：所有工具通过 registerTool() 注册到 tool-registry.js，
 // 支持在设置页按卡片勾选启用/禁用。
 import { getConfig } from './config.js';
-import { normalizeMessageList, unquoteJsonString } from './util.js';
+import { normalizeMessageList, unquoteJsonString, toBeijingParts, formatClockTime } from './util.js';
 import { formatStickerList } from './stickers.js';
 import { skillManager } from './skills/manager.js';
-import { validateImageUrl, safeFetchBinary, browseLockState, checkBrowseLock } from './safe-fetch.js';
+import { browseLockState } from './safe-fetch.js';
 import { webSearch, webFetch } from './web-search.js';
 import { expandForwardNodes } from './onebot.js';
 import { registerTool, listTools } from './tool-registry.js';
 import { holidayOn, upcomingHoliday } from './holidays.js';
-import { compressImage } from './image-compress.js';
-import { localStickerPath } from './sticker-manager.js';
-import { isGifBuffer, gifToVideoDataUrl, resolveGifRoute } from './gif-to-video.js';
-
-/** 当前配置的 GIF 选路（vision/video 开关组合，规则矩阵见 resolveGifRoute 注释）。 */
-function currentGifRoute() {
-  const cfg = getConfig();
-  return resolveGifRoute({ vision: cfg.api?.vision !== false, video: cfg.api?.video === true });
-}
-
-async function downloadImageAsDataUrl(url, timeoutMs = 30000) {
-  const safeUrl = await validateImageUrl(url);
-  const { buffer, contentType } = await safeFetchBinary(safeUrl);
-  if (!buffer || !buffer.length) throw new Error('图片内容为空');
-  // GIF 在这里分岔（规则矩阵见 resolveGifRoute）：
-  //   vision+video 都开 → 转 mp4 按 video 部件发（llm.js 自动切视频专用模型）；
-  //   只开 vision      → GIF 按图片原样发（读不了的模型由 llm.js 的"图片被拒"
-  //                      降级路径换首帧重试 —— 见 image-compat 的 llm.retry-advisor）；
-  //   vision 没开      → 看图工具整体不可用，不会被调到。
-  if (isGifBuffer(buffer) && currentGifRoute() === 'video') {
-    const video = await gifToVideoDataUrl(buffer);
-    if (video) {
-      return {
-        dataUrl: '',
-        gifVideo: {
-          dataUrl: video.dataUrl,
-          frames: video.frames,
-          width: video.width,
-          height: video.height
-        }
-      };
-    }
-    // 转换失败（没 ffmpeg / 文件异常）→ 落到下面的普通图片路径，按原样发
-  }
-  // 大图片自动压缩（有 ffmpeg 时）：缩到模型可接受的尺寸/体积，降低 token 成本
-  const compressed = await compressImage(buffer);
-  const mime = compressed.compressed ? compressed.mime : (detectMime(buffer) || String(contentType || 'image/jpeg').split(';')[0]);
-  return {
-    dataUrl: `data:${mime};base64,${compressed.buffer.toString('base64')}`,
-    isGif: mime === 'image/gif',
-    // 原始 GIF 字节留着：模型拒收 GIF 时降级重试要取首帧（gifFirstFrameDataUrl）。
-    // 非 GIF 返回 null，不占内存。
-    gifBuffer: isGifBuffer(buffer) ? buffer : null
-  };
-}
-
-/**
- * 把 downloadImageAsDataUrl 的结果组装成工具返回的 content parts。
- * GIF 转出的视频用 video_url 部件（llm.js 检测到会自动切视频专用模型），
- * 其余仍是 image_url。GIF 按原图（gif-image 路线）发送时：能读 GIF 的模型
- * 看得到动图，读不了的会在网关报错后由 image-compat 的降级路径换首帧重试。
- */
-function getImagePartsOrVideo(text, results) {
-  const parts = [{ type: 'text', text }];
-  const gifAsImage = [];
-  for (const r of results) {
-    if (r?.gifVideo) {
-      parts.push({ type: 'video_url', video_url: { url: r.gifVideo.dataUrl } });
-    } else {
-      parts.push({ type: 'image_url', image_url: { url: r.dataUrl } });
-      if (r?.isGif) gifAsImage.push(r);
-    }
-  }
-  if (gifAsImage.length) {
-    parts[0].text += `\n（其中 ${gifAsImage.length} 张是 GIF 动图，按原图发送：部分模型只能看到第一帧，读不了时会自动换成首帧重试）`;
-  }
-  return { content: parts, videoCount: parts.filter((p) => p.type === 'video_url').length };
-}
-
-function detectMime(buf) {
-  if (!buf || buf.length < 12) return null;
-  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
-  if (buf.toString('ascii', 0, 6) === 'GIF87a' || buf.toString('ascii', 0, 6) === 'GIF89a') return 'image/gif';
-  if (buf.toString('ascii', 0, 8) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
-  return null;
-}
+import {
+  executeGetStickerImage,
+  executeGetMessageImages,
+  executeReadVideo,
+  executeSendSticker,
+  executeSendImage
+} from './media-resolver.js';
 
 function ok(payload) {
   return { content: typeof payload === 'string' ? payload : JSON.stringify(payload, null, 1) };
@@ -120,11 +50,6 @@ function memberHint(ctx) {
   return `请从当前会话成员里选一个 QQ 号填进去：\n${lines}`;
 }
 
-function imageParts(text, dataUrls) {
-  const parts = [{ type: 'text', text }];
-  for (const url of dataUrls) parts.push({ type: 'image_url', image_url: { url } });
-  return parts;
-}
 
 /**
  * 构建绑定一次运行的工具集。
@@ -268,45 +193,8 @@ function registerAllTools() {
       },
       required: ['stickerId']
     },
-    async execute(ctx, args) {
-      try {
-        let sticker = await ctx.stickers.find(unquoteJsonString(args.stickerId));
-        if (!sticker) return err(`找不到表情 ${args.stickerId}，请先用 list_stickers 获取有效 id`);
-        if (!sticker.url) return err(`表情 ${sticker.id} 没有可发送的图片地址`);
-        // 发送前预检：http 直链（QQ 图床 rkey ~1 小时过期）尽量升级成本地转存，
-        // 失败则交给 sender 的三级回退链。本地转存过的条目直通。
-        if (typeof ctx.stickers.ensureSendable === 'function') {
-          sticker = await ctx.stickers.ensureSendable(sticker);
-        }
-        // 本地收藏图片（file:/// 路径，收藏时已转存）不走公网 URL 校验，
-        // 但必须落在受控的 data/sticker-images/ 目录内 —— 本地库条目若被污染
-        // 指向任意本地文件（配置、密钥），不设闸就会被 OneBot 发出去。
-        const isLocalFile = String(sticker.url).startsWith('file:///');
-        if (isLocalFile) {
-          const healed = localStickerPath(sticker.url);
-          if (!healed) {
-            return err(`表情 ${sticker.id} 的本地图片已丢失（受控收藏目录里找不到它），已拒绝发送`);
-          }
-          // 搬家自愈：发送用重定位后的受控路径（部署换目录后旧绝对路径已失效）
-          sticker.url = `file:///${healed.replace(/\\/g, '/')}`;
-        } else {
-          try {
-            await validateImageUrl(sticker.url);
-          } catch (error) {
-            return err(`表情 ${sticker.id} 的图片地址不合法，已拒绝发送：${error?.message ?? error}`);
-          }
-        }
-        const result = await ctx.sender.sendSticker(ctx.chatKey, sticker, {
-          replyToMessageId: args.replyToMessageId ?? null,
-          atUserId: args.atUserId ?? null
-        });
-        ctx.stickers.markUsed(sticker.id, String(ctx.session.triggerText || '').slice(0, 100));
-        ctx.session.sent.push({ type: 'sticker', text: `[表情包:${sticker.desc || sticker.localNote || sticker.id}]`, at: new Date().toLocaleTimeString('zh-CN', { hour12: false }) });
-        ctx.emit('session-update', ctx.session.id);
-        return ok({ sent: true, messageId: result?.message_id ?? null, note: '表情已发送。' });
-      } catch (error) {
-        return err(error?.message ?? error);
-      }
+    execute(ctx, args) {
+      return executeSendSticker(ctx, args);
     }
   });
 
@@ -345,20 +233,8 @@ function registerAllTools() {
       properties: { stickerId: { type: 'string', description: '表情 id' } },
       required: ['stickerId']
     },
-    async execute(ctx, args) {
-      try {
-        const sticker = await ctx.stickers.find(args.stickerId);
-        if (!sticker) return err(`找不到表情 ${args.stickerId}`);
-        if (!sticker.url) return err('该表情没有图片地址');
-        const r = await downloadImageAsDataUrl(sticker.url);
-        const built = getImagePartsOrVideo(`表情 ${sticker.id}（备注：${sticker.desc || '无'}）：`, [r]);
-        if (r.gifVideo) {
-          built.content[0].text += `\n（这是 GIF 动图，已转成 ${r.gifVideo.frames} 帧、最长边 ${Math.max(r.gifVideo.width, r.gifVideo.height) || '≤480'}px 的视频输入，画面按视频发给模型）`;
-        }
-        return built;
-      } catch (error) {
-        return err(error?.message ?? error);
-      }
+    execute(ctx, args) {
+      return executeGetStickerImage(ctx, args);
     }
   });
 
@@ -481,7 +357,7 @@ function registerAllTools() {
         count: messages.length,
         messages: messages.map((m) => ({
           messageId: m.mid ?? undefined,
-          time: new Date(m.ts).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }),
+          time: new Date(m.ts).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Shanghai' }),
           // sender 带 QQ 号（与提示词历史同口径）：模型按 id 对齐人，@/拍一拍/记印象才不会指错
           sender: m.self ? '我' : `${m.senderName}${m.senderId ? `(QQ:${m.senderId})` : ''}`,
           senderId: m.self ? undefined : (m.senderId || undefined),
@@ -541,7 +417,7 @@ function registerAllTools() {
         members: members.map((m) => ({
           userId: m.userId,
           name: m.name,
-          lastSeen: new Date(m.lastTs).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }),
+          lastSeen: new Date(m.lastTs).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Shanghai' }),
           recentCount: m.count
         }))
       });
@@ -568,7 +444,7 @@ function registerAllTools() {
         count: chats.length,
         chats: chats.map((c) => ({
           chatKey: c.key,
-          lastActive: c.lastTs ? new Date(c.lastTs).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '',
+          lastActive: c.lastTs ? new Date(c.lastTs).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Shanghai' }) : '',
           recentText: String(c.lastText || '').slice(0, 30)
         }))
       });
@@ -591,7 +467,7 @@ function registerAllTools() {
       if (!entry) return err(`当前会话找不到消息 ${args.messageId}。${midHint(ctx)}`);
       return ok({
         messageId: entry.mid,
-        time: new Date(entry.ts).toLocaleString('zh-CN', { hour12: false }),
+        time: new Date(entry.ts).toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' }),
         sender: entry.self ? '我' : entry.senderName,
         senderId: entry.senderId,
         text: entry.text,
@@ -612,31 +488,8 @@ function registerAllTools() {
       properties: { messageId: { type: ['integer', 'string'], description: 'QQ 消息 id（聊天记录里的 #数字，可能为负数）' } },
       required: ['messageId']
     },
-    async execute(ctx, args) {
-      try {
-        const entry = ctx.store.findByMid(ctx.chatKey, args.messageId);
-        if (!entry) return err(`当前会话找不到消息 ${args.messageId}。${midHint(ctx)}`);
-        const urls = (entry.media || []).filter((m) => m.kind === 'image' && m.url).map((m) => m.url);
-        if (!urls.length) return ok(`消息 ${args.messageId} 没有可查看的图片`);
-        const results = [];
-        const failed = [];
-        for (const url of urls) {
-          try { results.push(await downloadImageAsDataUrl(url)); } catch (e) { failed.push(String(e?.message ?? e)); }
-        }
-        if (!results.length) return err(`图片获取失败：${failed.join('；')}`);
-        const note = failed.length ? `（另有 ${failed.length} 张获取失败）` : '';
-        // GIF 动图可能被转成了视频部件（见 downloadImageAsDataUrl），文案里区分张数
-        const videoCount = results.filter((r) => r?.gifVideo).length;
-        const imageCount = results.length - videoCount;
-        const what = [
-          imageCount ? `${imageCount} 张图片` : '',
-          videoCount ? `${videoCount} 段视频（由 GIF 动图转换，≤480px/≤24帧）` : ''
-        ].filter(Boolean).join(' + ');
-        const built = getImagePartsOrVideo(`消息 ${args.messageId} 的内容${note}：${what}。`, results);
-        return built;
-      } catch (error) {
-        return err(error?.message ?? error);
-      }
+    execute(ctx, args) {
+      return executeGetMessageImages(ctx, args);
     }
   });
 
@@ -830,7 +683,7 @@ function registerAllTools() {
       properties: {
         text: { type: 'string', description: '提醒内容（到点要发的话，如"该吃饭了"、"你让提醒你的：开会"）' },
         delayMinutes: { type: 'number', description: '多少分钟后提醒（与 atTime 二选一）' },
-        atTime: { type: 'string', description: '具体时间提醒，格式 "HH:MM"（今天/明天）或 "YYYY-MM-DD HH:MM"（与 delayMinutes 二选一）' }
+        atTime: { type: 'string', description: '具体时间提醒（北京时间），格式 "HH:MM"（今天/明天）或 "YYYY-MM-DD HH:MM"（与 delayMinutes 二选一）' }
       },
       required: ['text']
     },
@@ -849,9 +702,9 @@ function registerAllTools() {
       }
       if (!ctx.reminders) return err('提醒服务未启用');
       const entry = ctx.reminders.add({ chatKey: ctx.chatKey, text, dueAt, createdBy: String(ctx.selfId || '') });
-      const when = new Date(dueAt);
-      const whenStr = `${when.getMonth() + 1}月${when.getDate()}日 ${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}`;
-      return ok({ set: true, id: entry.id, dueAt, note: `已设置提醒：${whenStr} 到点我会在本群说「${text}」。` });
+      const when = toBeijingParts(dueAt);
+      const whenStr = `${when.month}月${when.day}日 ${String(when.hour).padStart(2, '0')}:${String(when.minute).padStart(2, '0')}`;
+      return ok({ set: true, id: entry.id, dueAt, note: `已设置提醒（北京时间）：${whenStr} 到点我会在本群说「${text}」。` });
     }
   });
 
@@ -867,8 +720,8 @@ function registerAllTools() {
       const list = ctx.reminders.pending(ctx.chatKey);
       if (!list.length) return ok({ count: 0, note: '当前没有待触发的提醒。' });
       const lines = list.map((r) => {
-        const d = new Date(r.dueAt);
-        const whenStr = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+        const d = toBeijingParts(r.dueAt);
+        const whenStr = `${d.month}/${d.day} ${String(d.hour).padStart(2, '0')}:${String(d.minute).padStart(2, '0')}`;
         return `- [${r.id}] ${whenStr}：${r.text}`;
       });
       return ok({ count: list.length, reminders: lines.join('\n') });
@@ -954,108 +807,8 @@ function registerAllTools() {
       },
       required: ['url']
     },
-    async execute(ctx, args) {
-      try {
-        const cfg = getConfig();
-        const opt = cfg.security?.imageSend || {};
-
-        const url = String(args.url ?? '').trim();
-        if (!url) return err('url 不能为空');
-        if (!/^https?:\/\//i.test(url)) {
-          return err('只支持 http(s) 图片直链。本地文件路径不能发（那会暴露宿主文件系统）。');
-        }
-        // 每次运行的状态挂在 ctx 上（ctx 每次运行新建，天然隔离、不用持久化）
-        ctx.sendImageState = ctx.sendImageState || { previewed: [], previews: 0, sent: 0 };
-        const st = ctx.sendImageState;
-
-        const isPreview = args.preview === true;
-        const lock = cfg.security?.browseLock || {};
-        // 浏览锁定站点内的图可跳过预览：站内图源可信，省一轮
-        const lockCheck = checkBrowseLock(url, browseLockState());
-        const trusted = lockCheck.enabled && lockCheck.allowed && opt.skipPreviewForLockedHosts !== false;
-
-        if (!isPreview) {
-          if (opt.requirePreview !== false && !trusted && !st.previewed.includes(url)) {
-            return err('发图前要先看一眼：先调 send_image(url, preview=true) 确认这张图合适，再调 send_image(url) 发送。');
-          }
-          if (st.sent >= Math.max(1, Number(opt.maxPerRun) || 3)) {
-            return err(`本次运行已经发了 ${st.sent} 张图，达到上限（设置里可调）。`);
-          }
-        } else if (st.previews >= Math.max(1, Number(opt.maxPreviewsPerRun) || 5)) {
-          return err(`本次运行预览次数已达上限（${st.previews} 次）。挑最有把握的一张直接发。`);
-        }
-
-        // 下载：safe-fetch 全套防护（DNS 固定、逐跳校验、限量、浏览锁定）
-        const maxBytes = Math.max(1, Number(opt.maxBytesMB) || 5) * 1024 * 1024;
-        let buffer;
-        let contentType;
-        try {
-          ({ buffer, contentType } = await safeFetchBinary(url, maxBytes, { browseLocked: !!lock.enabled }));
-        } catch (error) {
-          const msg = String(error?.message ?? error);
-          // 404 多半是模型抄 URL 时手抖（实测把 /2026/04/xx.jpg 抄成 /2026-04-xx.jpg），
-          // 提醒它原样复制，别自己"修复"路径
-          const hint = /HTTP 404/.test(msg)
-            ? '（地址可能抄错了：请从 web_fetch / search_images 返回的 images 里原样复制，不要改动路径字符；也可能是图已删除）'
-            : '';
-          return err(`图片下载失败：${msg}${hint}`);
-        }
-        if (!buffer || !buffer.length) return err('图片内容为空');
-
-        // 魔数校验：只认真图。很多"图片链接"其实返回 HTML（防盗链页/错误页）
-        const mime = detectMime(buffer);
-        if (!mime) {
-          const head = buffer.subarray(0, 200).toString('utf8').trim().toLowerCase();
-          if (head.startsWith('<!doctype html') || head.startsWith('<html')) {
-            return err('这个地址返回的是网页（HTML），不是图片直链。先用 web_fetch 抓那页，再从它返回的 images 里挑一条直链。');
-          }
-          return err(`这个地址返回的不是图片（Content-Type: ${contentType || '未知'}）。只支持 png/jpg/gif/webp 直链。`);
-        }
-
-        const b64 = buffer.toString('base64');
-        if (isPreview) {
-          st.previews += 1;
-          if (!st.previewed.includes(url)) st.previewed.push(url);
-          // 问图片格式兼容 Skill：这种格式能不能喂给当前模型。
-          // webp/avif 在部分本地视觉接口会直接 400，那会把整轮打挂 ——
-          // 比"这轮看不到图"严重得多，所以改成字节校验后让模型自己决定发不发。
-          let supported = true;
-          try {
-            for (const p of skillManager.getCapabilityProviders('image.mime-support', {})) {
-              const r = p.fn({ mime });
-              if (r && r.supported === false) supported = false;
-              break;
-            }
-          } catch { /* 能力坏了不影响预览 */ }
-
-          if (!supported) {
-            return ok(`这张图是 ${mime}（约 ${Math.round(buffer.length / 1024)}KB）。当前视觉接口不支持 ${mime}，看不到画面内容，但字节已校验过是真图、QQ 里能正常显示。你觉得合适就直接调 send_image(url) 发出去（URL 照抄：${url}）。`);
-          }
-          return { content: imageParts(`这张图（${mime}，约 ${Math.round(buffer.length / 1024)}KB）——觉得合适就立刻调 send_image(url) 发出去：`, [`data:${mime};base64,${b64}`]) };
-        }
-
-        // 传 url 而不是只传 base64：OneBot 的 image 段原生支持 http 直链，让**协议端
-        // 自己去下载**，body 从 MB 级降到几十字节。而 base64 内联走 HTTP body 时，
-        // 5MB 的图（本工具 maxBytesMB 默认值）base64 后 6.7MB，很容易撞上发送超时 ——
-        // 这正是"图画出来了但发不出去"的同一个根因。
-        // `url` 是刚经 safe-fetch 校验并成功下载过的地址，交给协议端取是安全的。
-        // 保留 dataUrl 作为回退：协议端取不到时（防盗链 / 协议端在别的机器）自动改用 base64。
-        const result = await ctx.sender.sendImage(ctx.chatKey, { url, dataUrl: `base64://${b64}` }, {
-          note: args.note,
-          replyToMessageId: args.replyToMessageId ?? null,
-          atUserId: args.atUserId ?? null
-        });
-        st.sent += 1;
-        ctx.session.sent.push({
-          type: 'image',
-          text: `[图片${args.note ? `:${String(args.note).slice(0, 40)}` : ''}]`,
-          at: new Date().toLocaleTimeString('zh-CN', { hour12: false })
-        });
-        ctx.emit('session-update', ctx.session.id);
-        return ok({ sent: true, messageId: result?.message_id ?? null, note: '图片已发送。' });
-      } catch (error) {
-        return err(error?.message ?? error);
-      }
+    execute(ctx, args) {
+      return executeSendImage(ctx, args);
     }
   });
 
@@ -1123,87 +876,35 @@ function registerAllTools() {
       },
       required: ['messageId']
     },
-    async execute(ctx, args) {
-      try {
-        const entry = ctx.store.findByMid(ctx.chatKey, args.messageId);
-        if (!entry) return err(`在当前会话找不到消息 ${args.messageId}。${midHint(ctx)}`);
-        const videoMedia = (entry.media || []).find((m) => m.kind === 'video');
-        if (!videoMedia) return err('该消息没有视频（媒体里没有 video 段）');
-        if (!ctx.videoReader) return err('视频读取服务未启用');
-        const info = await ctx.videoReader.probe(videoMedia, { count: Number(args.frames) || 0 });
-
-        // 元信息（不含画面）单独作为文本返回。
-        // ⚠️ 必须把画面字段剥掉再序列化：
-        //    以前是把 frameDataUrl（base64 图片）直接塞进这个 JSON 字符串，
-        //    结果整张图被当成**文本**送进上下文 —— 模型既看不到图，
-        //    又要为几十万 token 的 base64 付钱。画面一律走下面的 parts。
-        const metaOut = {
-          messageId: entry.mid,
-          durationSec: info.durationSec,
-          width: info.width,
-          height: info.height,
-          sizeBytes: info.sizeBytes,
-          format: info.format,
-          route: info.route,
-          routeReason: info.routeReason,
-          frameCount: Array.isArray(info.frames) ? info.frames.length : 0,
-          frameTimes: info.frameTimes,
-          note: info.note || '已读取视频信息。'
-        };
-        const metaText = JSON.stringify(metaOut, null, 1);
-
-        // 原生视频输入：把视频地址作为 video 部分交给模型（由 llm.js 换成 videoModel）
-        if (info.route === 'native' && info.nativeUrl) {
-          return {
-            content: [
-              { type: 'text', text: `${metaText}\n\n（画面已作为视频输入发送）` },
-              { type: 'video_url', video_url: { url: info.nativeUrl } }
-            ]
-          };
-        }
-
-        // 抽帧：每一帧作为一个 image 部分交给模型
-        if (info.route === 'frames' && Array.isArray(info.frames) && info.frames.length) {
-          return {
-            content: [
-              { type: 'text', text: `${metaText}\n\n（以下 ${info.frames.length} 张是抽帧截图，不是连续视频）` },
-              ...info.frames.map((url) => ({ type: 'image_url', image_url: { url } }))
-            ]
-          };
-        }
-
-        // 只给元信息（off / 抽帧不可用 / 全模态模型没配）
-        return ok(metaOut);
-      } catch (error) {
-        return err(error?.message ?? error);
-      }
+    execute(ctx, args) {
+      return executeReadVideo(ctx, args);
     }
   });
 }
 
-/** 解析 "HH:MM" 或 "YYYY-MM-DD HH:MM" 为时间戳；解析不了返回 null。 */
+/** 按北京时间（UTC+8）解析 "HH:MM" 或 "YYYY-MM-DD HH:MM" 为时间戳；解析不了返回 null。 */
 function parseAtTime(raw) {
   const s = String(raw || '').trim();
-  // YYYY-MM-DD HH:MM；严格校验边界，避免 Date 把 2 月 31 日归一化成 3 月 3 日
+  // YYYY-MM-DD HH:MM；严格校验日历边界（避免 Date 把 2 月 31 日归一化成 3 月 3 日）
   let m = /^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})$/.exec(s);
   if (m) {
     const year = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
     const hour = Number(m[4]), minute = Number(m[5]);
-    const d = new Date(year, month - 1, day, hour, minute, 0, 0);
+    const check = new Date(Date.UTC(year, month - 1, day, hour, minute, 0, 0));
     if (month < 1 || month > 12 || hour > 23 || minute > 59
-      || d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day
-      || d.getHours() !== hour || d.getMinutes() !== minute) return null;
-    return d.getTime();
+      || check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day
+      || check.getUTCHours() !== hour || check.getUTCMinutes() !== minute) return null;
+    return check.getTime() - 8 * 3600_000;
   }
-  // HH:MM（今天；若已过则明天）
+  // HH:MM（按北京时间今天；若已过则顺延到北京时间明天）
   m = /^(\d{1,2}):(\d{2})$/.exec(s);
   if (m) {
     const hour = Number(m[1]), minute = Number(m[2]);
     if (hour > 23 || minute > 59) return null;
-    const now = new Date();
-    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, minute, 0, 0);
-    if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);   // 今天已过 → 明天
-    return d.getTime();
+    const nowBj = toBeijingParts(Date.now());
+    let targetMs = Date.UTC(nowBj.year, nowBj.month - 1, nowBj.day, hour, minute, 0, 0) - 8 * 3600_000;
+    if (targetMs <= Date.now()) targetMs += 86_400_000;   // 今天已过 → 明天
+    return targetMs;
   }
   return null;
 }
