@@ -1,14 +1,15 @@
 # QQ Agent（桌面端）
 ![平台](https://img.shields.io/badge/platform-Windows%20%7C%20Electron-lightgrey)
 ![技术栈](https://img.shields.io/badge/stack-Node.js%20%7C%20原生前端-orange)
-![测试](https://img.shields.io/badge/tests-24%20suites%20%E2%80%89620%2B%20assertions-brightgreen)
+![测试](https://img.shields.io/badge/tests-26%20suites%20%E2%80%89630%2B%20assertions-brightgreen)
 一个跑在你自己电脑上的 QQ 群聊机器人：连接自行准备的 OneBot v11 协议端后，在图形控制台配置模型和聊天行为。
 事件驱动 + 无状态会话架构，每次处理的 token 成本恒定可控；机器人配置在图形控制台中完成；协议端的安装和登录由用户按其自身说明操作。
 从 [Derpyu520/qq-bridge](https://github.com/Derpyu520/qq-bridge) 彻底改造而来的独立 QQ agent 应用。
 ## 能实现什么
 - **像真人一样混群**：被 @ 或被叫到时回话，平时看心情插嘴；会发文字、表情包、戳一戳，会引用、会 @ 人，知道什么时候该闭嘴
 - **记住每个群友**：双向长期记忆——它记得谁是什么风格、爱什么梗、雷点是什么，下次聊天自然带上；记忆页随时可查看、手动编辑
-- **看得懂图、上得了网**：视觉模型直接看消息里的图片；内置 6 家搜索服务（含免 Key 的 Bing 网页解析），还能自己加任意兼容搜索服务
+- **看得懂图、看视频、上得了网**：视觉模型直接看消息里的图片、表情包与视频抽帧；内置 6 家搜索服务（含免 Key 的 Bing 网页解析），还能自己加任意兼容搜索服务
+- **会 AI 画图（Chrome Gemini 桥接）**：内置 `plugins/gemini-image-bridge` 插件，通过配套 Chrome 扩展（或 CDP 回退）直连本机 Chrome 已登录的 Google Gemini；机器人在群聊/私聊中构造提示词自动生图，高清原图由机器人 QQ 账号直接发出，支持风格/比例指定、参考图重绘与连续改图
 - **花多少看多少**：每次调用的 token 和成本精确记录，按天 / 按会话 / 按模型三个维度统计，缓存命中率、峰谷分时计价、图片计费口径全标清楚
 - **零编程门槛**：所有配置都在控制台点选——白名单从 QQ 里直接勾选群，模型从模型目录里点选切换，不用查群号、不用写配置
 ## 技术架构
@@ -85,11 +86,23 @@ plugins/my-plugin/            skills/my-skill/
   （未启用 / 依赖缺失 / 加载失败 / 模型不支持），不是笼统的"工具关闭"。
 - **两种清单文件功能等价**：`plugin.json` 与 `skill.json` 走同一条规范化流程，
   目录只决定语义分类，不限制能用哪些特性。
-- 扩展落点：`skills/` 与 `plugins/` 放扩展，插上就能用、删掉就消失（本仓库自带 `plugins/zerobot-runner` 双通道脚本桥接、`skills/zbp-toolkit` 自然语言脚本/表情合成工具箱与 `plugins/video-frames` 视频抽帧与媒体增强插件）；
+- 扩展落点：`skills/` 与 `plugins/` 放扩展，插上就能用、删掉就消失。本仓库 `0.4/` 自带以下内置扩展：
+  - [`plugins/gemini-image-bridge`](plugins/gemini-image-bridge/README.md)：**Chrome Gemini 生图桥接**——本地 `127.0.0.1:3219` WebSocket/HTTP 桥接 + 配套 Chrome MV3 扩展（兼支持 CDP 回退），自动告知机器人具备 AI 生图能力，注册 `gemini-image-bridge__generate_image` / `bridge_status`，出图后由机器人 QQ 账号直接发送。
+  - [`plugins/zerobot-runner`](plugins/zerobot-runner/)：ZeroBot-Plugin 进程看护与双通道本地 OneBot 桥接（`/ai` + `/live`）。
+  - [`skills/zbp-toolkit`](skills/zbp-toolkit/)：自然语言驱动 ZeroBot 趣味脚本与 meme-generator 表情合成。
+  - [`plugins/video-frames`](plugins/video-frames/)：基于本机 ffmpeg 的视频均匀抽帧与媒体增强。
   思考模式等核心能力已内置进 `src/`，不依赖任何扩展。
 - **热重载默认开启**：目录放进去就生效，无需重启（`config.extensions.hotReload` 可关；
   等价于"任意落地的 JS 会被执行"，共享机器建议关掉）。
 - 架构总览见 [doc/extend_development/skill-system.md](doc/extend_development/skill-system.md)。
+
+### Chrome Gemini AI 生图桥接快速启用
+
+1. 启动 QQ Agent 后，插件 `gemini-image-bridge` 会自动在 `127.0.0.1:3219` 启动本地桥接服务，并自动告诉模型可以使用 `gemini-image-bridge__generate_image` 画图；
+2. 在已登录 Google Gemini（`https://gemini.google.com/app`）的 Chrome 地址栏打开 `chrome://extensions/`，开启右上角 **「开发者模式」**；
+3. 点击 **「加载已解压的扩展程序」**，选择本仓库的 `0.4/plugins/gemini-image-bridge/chrome-extension` 目录；
+4. 扩展图标角标变为绿色 **`ON`** 即连接成功（默认使用独立后台 Gemini 标签页，不打扰你日常对话）；点扩展图标可一键 **「测试生图」**，随后直接在 QQ 里让机器人画画即可。
+5. 如不想安装扩展，也可运行 `0.4/plugins/gemini-image-bridge/scripts/start-chrome-gemini-cdp.bat` 使用独立 CDP 调试端口（`9225`）自动回退。详见 [plugins/gemini-image-bridge/README.md](plugins/gemini-image-bridge/README.md)。
 ## 安装与使用
 
 ### 1. 准备外部协议端

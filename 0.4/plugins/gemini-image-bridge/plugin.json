@@ -1,0 +1,110 @@
+{
+  "id": "gemini-image-bridge",
+  "name": "Gemini Chrome 生图桥接",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "category": "media",
+  "author": "QQ Agent",
+  "entry": "index.js",
+  "description": "桥接本机 Chrome 浏览器中的 Google Gemini 网页/应用进行 AI 生图：把机器人构造的提示词自动送入已登录的 Chrome Gemini，等待出图后自动下载高清原图并由机器人 QQ 账号发送到当前会话。默认通过配套 Chrome 扩展直连当前 Chrome（无需重启浏览器），亦支持 CDP 调试端口回退。",
+  "enabledByDefault": true,
+  "capabilities": [
+    "gemini.image-bridge"
+  ],
+  "settings": {
+    "bridgePort": 3219,
+    "transportMode": "auto",
+    "cdpUrl": "http://127.0.0.1:9225",
+    "geminiUrl": "https://gemini.google.com/app",
+    "tabStrategy": "dedicated",
+    "newChatEachTime": true,
+    "promptPrefix": "请直接生成一张高质量图片（不要只回复文字描述）。画面内容：",
+    "tryClickCreateImageTool": true,
+    "timeoutSec": 120,
+    "maxPerRun": 2,
+    "cooldownSec": 6,
+    "keepSavedImages": 50
+  },
+  "configSchema": {
+    "bridgePort": {
+      "type": "number",
+      "label": "本地桥接端口（127.0.0.1）",
+      "description": "配套 Chrome 扩展连接本插件的本地 WebSocket/HTTP 端口，默认 3219。修改后需在 Chrome 扩展弹窗里同步端口。",
+      "min": 1024,
+      "max": 65535
+    },
+    "transportMode": {
+      "type": "string",
+      "label": "浏览器连接模式（auto / extension / cdp）",
+      "description": "auto（推荐）：优先走已连接的 Chrome 扩展，未连接时自动回退 CDP；extension：仅走 Chrome 扩展；cdp：仅走 Chrome DevTools 调试端口。"
+    },
+    "cdpUrl": {
+      "type": "string",
+      "label": "CDP 调试地址（可选回退）",
+      "description": "仅在使用 CDP 模式或扩展未连接时回退使用（如 http://127.0.0.1:9225）。可用插件目录内 scripts/start-chrome-gemini-cdp.bat 一键拉起独立调试 Chrome。"
+    },
+    "geminiUrl": {
+      "type": "string",
+      "label": "Gemini 页面地址",
+      "description": "默认 https://gemini.google.com/app；如果使用指定 Gem 或多账号路径（如 /u/1/app）可在此修改。"
+    },
+    "tabStrategy": {
+      "type": "string",
+      "label": "标签页策略（dedicated / reuse_any）",
+      "description": "dedicated（推荐）：扩展维护一个独立的后台 Gemini 标签页，不打扰你正在聊的 Gemini 页面；reuse_any：优先复用 Chrome 中已打开的任意 Gemini 标签页或应用窗口。"
+    },
+    "newChatEachTime": {
+      "type": "boolean",
+      "label": "每次生图开启新对话",
+      "description": "默认开启：每次生图都打开新对话，避免上一张图干扰下一位群友的画面；当群友明确说“把刚才那张图改一下”时，模型可传 newChat=false 连续修改。"
+    },
+    "promptPrefix": {
+      "type": "string",
+      "label": "生图指令前缀",
+      "description": "自动拼接在模型提示词前的中文引导，确保 Gemini 直接调用生图模型而不是只回复文字。留空则原样发送模型提示词。"
+    },
+    "tryClickCreateImageTool": {
+      "type": "boolean",
+      "label": "自动尝试点选「制作图片/Create image」工具",
+      "description": "发送前自动尝试激活 Gemini 的生图工具按钮；找不到按钮时静默跳过，直接靠提示词触发。"
+    },
+    "timeoutSec": {
+      "type": "number",
+      "label": "单次生图超时（秒）",
+      "description": "等待 Gemini 出图的最长时间（20~300 秒），默认 120 秒。",
+      "min": 20,
+      "max": 300
+    },
+    "maxPerRun": {
+      "type": "number",
+      "label": "单轮对话最多生图张数",
+      "description": "同一轮 AI 回复中最多允许生图几张（1~4），默认 2。",
+      "min": 1,
+      "max": 4
+    },
+    "cooldownSec": {
+      "type": "number",
+      "label": "同一会话生图冷却（秒）",
+      "description": "防止刷屏的最小间隔（0~300 秒），默认 6 秒。",
+      "min": 0,
+      "max": 300
+    },
+    "keepSavedImages": {
+      "type": "number",
+      "label": "本地缓存保留张数",
+      "description": "生成图片保存在 data/gemini-images/ 中，自动清理超出该数量的旧图（10~500），默认 50。",
+      "min": 10,
+      "max": 500
+    }
+  },
+  "prompt": {
+    "sections": [
+      {
+        "id": "gemini-image-bridge-guide",
+        "title": "AI 生图能力（Chrome Gemini 桥接）",
+        "priority": 48,
+        "content": "你现在已经具备 AI 画图 / 生图能力！你可以通过工具 `gemini-image-bridge__generate_image` 连接主人本机 Chrome 里的 Google Gemini 进行高质量 AI 生图，生成的图片会自动由你的 QQ 账号发到当前群聊或私聊。\n\n何时调用：\n- 群友或主人让你“画一张… / 画个… / 生图 / 生成一张图 / 做张壁纸 / 画个头像 / 帮我把这张图改成…风格”时，直接调用 `gemini-image-bridge__generate_image`。\n- 普通闲聊、日常表情包互动仍优先用 `send_sticker`、`reply-meme__find_meme` 或 `zbp-toolkit__make_meme`；只有在需要“原创绘画/自定义画面/AI 生图/按图改风格”时才调用本工具，不要无故刷图。\n- 如果想确认 Chrome Gemini 桥接是否在线，或者生图失败想排查原因，可调用 `gemini-image-bridge__bridge_status`。\n\n提示词怎么写（很关键）：\n- 把群友简短的想法扩写成清晰、具体的画面描述放进 `prompt` 参数（主体、动作、场景、画风、光线、色彩氛围、细节），避免只传两三个字；支持中文或英文。\n- 如果群友指定了横图/竖图/方图/壁纸/头像，填好 `aspectRatio`（如 `16:9`、`9:16`、`1:1`、`3:4`、`4:3`）和 `style`。\n- 如果群友发了参考图让你改画风、重绘或修图，把那条图片消息的 `#数字` 传给 `referenceMessageId`。\n- 如果群友让你修改你刚刚画的那一张图，传 `newChat: false` 在同一轮 Gemini 对话里接着改。\n\n发送与节奏规则：\n- 生图通常需要 10~40 秒。如果你觉得合适，可以先 `send_message` 轻快回一句“好呀我马上画，稍等一下下~”，再调用 `gemini-image-bridge__generate_image`；也可以直接调用生图，出图后再用 `send_message` 顺口搭一句。\n- 工具成功后**图片已经由你的 QQ 账号自动发到当前会话了**，绝对不要再调 `send_image` 重发同一张图，也不要编造本地文件路径或链接。\n- 如果工具报错（例如 Chrome 扩展未连接、Gemini 未登录或触发了内容审核拒绝），如实、温和地用你平时的口吻告诉对方当前画不了及原因，不要假装已经发图。"
+      }
+    ]
+  }
+}

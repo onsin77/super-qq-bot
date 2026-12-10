@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>QQ Agent · Gemini 生图桥接</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --err: #ef4444;
+      --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      width: 340px;
+      margin: 0;
+      padding: 14px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+      font-size: 13px;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    .title {
+      font-size: 15px;
+      font-weight: 600;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: #334155;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+    .pill.online .dot { background: var(--ok); }
+    .pill.busy .dot { background: var(--warn); }
+    .pill.offline .dot { background: var(--err); }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .row:last-child { margin-bottom: 0; }
+    label { color: var(--muted); font-size: 12px; }
+    input[type="number"], input[type="text"] {
+      width: 100%;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13px;
+    }
+    input[type="number"] { width: 100px; }
+    button {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 500;
+      background: #334155;
+      color: var(--text);
+    }
+    button:hover { filter: brightness(1.12); }
+    button.primary {
+      background: #0284c7;
+      border-color: #0284c7;
+      color: #fff;
+    }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .meta {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+    .test-log {
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .preview {
+      margin-top: 8px;
+      width: 100%;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="title">🎨 Gemini 生图桥接</div>
+    <div id="statusPill" class="pill offline">
+      <span class="dot"></span>
+      <span id="statusText">检测中…</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <label for="portInput">QQ Agent 桥接端口</label>
+      <div style="display:flex; gap:6px; align-items:center;">
+        <input id="portInput" type="number" min="1024" max="65535" value="3219" />
+        <button id="reconnectBtn" class="primary">重连</button>
+      </div>
+    </div>
+    <div class="row">
+      <div id="tabInfo" class="meta">Gemini 标签页：检测中…</div>
+      <button id="openGeminiBtn">打开 Gemini</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <label for="testPrompt" style="display:block; margin-bottom:6px;">一键本地联调测试（通过 QQ Agent 桥接生图）</label>
+    <div class="row">
+      <input id="testPrompt" type="text" value="画一只戴着小皇冠的可爱橘猫，日系水彩插画风" />
+      <button id="testBtn" class="primary" style="white-space:nowrap;">测试生图</button>
+    </div>
+    <div id="testLog" class="test-log"></div>
+    <img id="previewImg" class="preview" alt="生成预览" />
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
